@@ -1,0 +1,576 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.5.1
+      - name: Criar projeto
+        run: |
+          set -e
+          mkdir -p proj && cd proj
+          true
+          cat > '.gitignore' <<'TOUCHGUI_EOF'
+          .gradle/
+          build/
+          run/
+          .idea/
+          *.iml
+          TOUCHGUI_EOF
+          true
+          cat > 'build.gradle' <<'TOUCHGUI_EOF'
+          plugins { id 'fabric-loom' version '1.17.13' }
+
+          version = project.mod_version
+          group = project.maven_group
+          base { archivesName = project.archives_base_name }
+          repositories { mavenCentral() }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings loom.officialMojangMappings()
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": project.version }
+          }
+
+          java { toolchain.languageVersion = JavaLanguageVersion.of(21) }
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 21
+          }
+          TOUCHGUI_EOF
+          true
+          cat > 'gradle.properties' <<'TOUCHGUI_EOF'
+          org.gradle.jvmargs=-Xmx3G
+          minecraft_version=1.21.11
+          loader_version=0.19.5
+          fabric_version=0.141.6+1.21.11
+          mod_version=1.0.0
+          maven_group=com.example.touchgui
+          archives_base_name=touchgui
+          TOUCHGUI_EOF
+          true
+          cat > 'settings.gradle' <<'TOUCHGUI_EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'touchgui'
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/java/com/example/touchgui'
+          cat > 'src/main/java/com/example/touchgui/Hud.java' <<'TOUCHGUI_EOF'
+          package com.example.touchgui;
+
+          import net.minecraft.client.DeltaTracker;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.gui.Font;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.util.Mth;
+
+          import java.util.Locale;
+
+          public final class Hud {
+              private static int frames = 0, fps = 0;
+              private static long last = System.nanoTime();
+              private static final String[] DIRS = {"S", "W", "N", "E"};
+
+              private Hud() {}
+
+              public static void render(GuiGraphics g, DeltaTracker delta) {
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player == null || mc.options.hideGui) return;
+
+                  frames++;
+                  long now = System.nanoTime();
+                  if (now - last >= 1_000_000_000L) {
+                      fps = frames;
+                      frames = 0;
+                      last = now;
+                  }
+
+                  Font f = mc.font;
+                  int acc = Settings.accent();
+                  int y = 6;
+
+                  if (Settings.fps) {
+                      line(g, f, "FPS " + fps, 6, y, acc);
+                      y += 13;
+                  }
+                  if (Settings.coords) {
+                      String xyz = String.format(Locale.ROOT, "XYZ %.1f %.1f %.1f",
+                              mc.player.getX(), mc.player.getY(), mc.player.getZ());
+                      line(g, f, xyz, 6, y, acc);
+                      y += 13;
+                      float yaw = Mth.wrapDegrees(mc.player.getYRot());
+                      int idx = Math.floorMod((int) Math.floor((yaw + 45f) / 90f), 4);
+                      line(g, f, "Direção " + DIRS[idx], 6, y, acc);
+                      y += 13;
+                  }
+                  if (Settings.keys) {
+                      keys(g, f, 6, y + 2, acc, mc);
+                  }
+              }
+
+              private static void line(GuiGraphics g, Font f, String text, int x, int y, int color) {
+                  g.fill(x - 2, y - 2, x + f.width(text) + 2, y + 10, 0x80000000);
+                  g.drawString(f, text, x, y, color);
+              }
+
+              private static void keys(GuiGraphics g, Font f, int x, int y, int acc, Minecraft mc) {
+                  key(g, f, x + 16, y, "W", mc.options.keyUp.isDown(), acc);
+                  key(g, f, x, y + 16, "A", mc.options.keyLeft.isDown(), acc);
+                  key(g, f, x + 16, y + 16, "S", mc.options.keyDown.isDown(), acc);
+                  key(g, f, x + 32, y + 16, "D", mc.options.keyRight.isDown(), acc);
+              }
+
+              private static void key(GuiGraphics g, Font f, int x, int y, String label, boolean down, int acc) {
+                  int fill = down ? (acc & 0x00FFFFFF) | 0xA0000000 : 0x80000000;
+                  g.fill(x, y, x + 14, y + 14, fill);
+                  g.drawString(f, label, x + 7 - f.width(label) / 2, y + 3, 0xFFFFFFFF);
+              }
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/java/com/example/touchgui'
+          cat > 'src/main/java/com/example/touchgui/Modules.java' <<'TOUCHGUI_EOF'
+          package com.example.touchgui;
+
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.world.effect.MobEffectInstance;
+          import net.minecraft.world.effect.MobEffects;
+
+          public final class Modules {
+              private static int savedFov = -1;
+              private static boolean brightApplied = false;
+
+              private Modules() {}
+
+              public static void tick(Minecraft mc) {
+                  if (mc.player == null || mc.options == null) return;
+
+                  // Zoom: troca o FOV enquanto estiver ligado e restaura depois.
+                  if (Settings.zoom) {
+                      int target = Settings.ZOOM_FOV[Settings.zoomLevel];
+                      if (savedFov < 0) savedFov = mc.options.fov().get();
+                      if (mc.options.fov().get() != target) mc.options.fov().set(target);
+                  } else if (savedFov >= 0) {
+                      mc.options.fov().set(savedFov);
+                      savedFov = -1;
+                  }
+
+                  // Brilho maximo: efeito de visao noturna so no cliente (sem particulas nem icone).
+                  if (Settings.bright) {
+                      if (!mc.player.hasEffect(MobEffects.NIGHT_VISION)) {
+                          mc.player.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, 100000, 0, false, false, false));
+                      }
+                      brightApplied = true;
+                  } else if (brightApplied) {
+                      mc.player.removeEffect(MobEffects.NIGHT_VISION);
+                      brightApplied = false;
+                  }
+
+                  // Sprint automatico enquanto anda pra frente.
+                  if (Settings.sprint && mc.options.keyUp.isDown() && !mc.player.isShiftKeyDown()) {
+                      mc.options.keySprint.setDown(true);
+                  }
+              }
+
+              /** Devolve o FOV original (chamado ao fechar o jogo). */
+              public static void restore(Minecraft mc) {
+                  if (savedFov >= 0 && mc.options != null) {
+                      mc.options.fov().set(savedFov);
+                      savedFov = -1;
+                  }
+              }
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/java/com/example/touchgui'
+          cat > 'src/main/java/com/example/touchgui/Settings.java' <<'TOUCHGUI_EOF'
+          package com.example.touchgui;
+
+          import net.fabricmc.loader.api.FabricLoader;
+
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.Properties;
+
+          public final class Settings {
+              public static boolean zoom = false, bright = false, sprint = false;
+              public static boolean fps = true, coords = true, keys = false;
+              public static int zoomLevel = 1;
+              public static int theme = 0;
+
+              public static final int[] ZOOM_FOV = {60, 45, 30};
+              public static final int[] THEME_COLORS = {0xFFFF4FA0, 0xFF9B59E6, 0xFF4F9BFF, 0xFFE74C3C, 0xFF2ECC71};
+              public static final String[] THEME_NAMES = {"Rosa", "Roxo", "Azul", "Vermelho", "Verde", "Arco-íris"};
+
+              private Settings() {}
+
+              private static Path file() {
+                  return FabricLoader.getInstance().getConfigDir().resolve("touchgui.properties");
+              }
+
+              private static boolean b(Properties p, String k, boolean d) {
+                  return Boolean.parseBoolean(p.getProperty(k, String.valueOf(d)));
+              }
+
+              private static int i(Properties p, String k, int d) {
+                  try { return Integer.parseInt(p.getProperty(k, String.valueOf(d))); }
+                  catch (NumberFormatException e) { return d; }
+              }
+
+              public static void load() {
+                  try {
+                      Path path = file();
+                      if (!Files.exists(path)) return;
+                      Properties p = new Properties();
+                      try (InputStream in = Files.newInputStream(path)) { p.load(in); }
+                      zoom = b(p, "zoom", false);
+                      bright = b(p, "bright", false);
+                      sprint = b(p, "sprint", false);
+                      fps = b(p, "fps", true);
+                      coords = b(p, "coords", true);
+                      keys = b(p, "keys", false);
+                      zoomLevel = Math.max(0, Math.min(ZOOM_FOV.length - 1, i(p, "zoomLevel", 1)));
+                      theme = Math.max(0, Math.min(THEME_NAMES.length - 1, i(p, "theme", 0)));
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              public static void save() {
+                  try {
+                      Properties p = new Properties();
+                      p.setProperty("zoom", String.valueOf(zoom));
+                      p.setProperty("bright", String.valueOf(bright));
+                      p.setProperty("sprint", String.valueOf(sprint));
+                      p.setProperty("fps", String.valueOf(fps));
+                      p.setProperty("coords", String.valueOf(coords));
+                      p.setProperty("keys", String.valueOf(keys));
+                      p.setProperty("zoomLevel", String.valueOf(zoomLevel));
+                      p.setProperty("theme", String.valueOf(theme));
+                      try (OutputStream out = Files.newOutputStream(file())) { p.store(out, "TouchGUI"); }
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              /** Cor de destaque atual (ARGB). */
+              public static int accent() {
+                  if (theme >= THEME_COLORS.length) {
+                      float h = (System.currentTimeMillis() % 6000L) / 6000f;
+                      return hsv(h, 0.65f, 1f);
+                  }
+                  return THEME_COLORS[theme];
+              }
+
+              private static int hsv(float h, float s, float v) {
+                  int i = (int) (h * 6);
+                  float f = h * 6 - i, p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+                  float r, g, b;
+                  switch (i % 6) {
+                      case 0: r = v; g = t; b = p; break;
+                      case 1: r = q; g = v; b = p; break;
+                      case 2: r = p; g = v; b = t; break;
+                      case 3: r = p; g = q; b = v; break;
+                      case 4: r = t; g = p; b = v; break;
+                      default: r = v; g = p; b = q; break;
+                  }
+                  return 0xFF000000 | ((int) (r * 255) << 16) | ((int) (g * 255) << 8) | (int) (b * 255);
+              }
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/java/com/example/touchgui'
+          cat > 'src/main/java/com/example/touchgui/TouchGui.java' <<'TOUCHGUI_EOF'
+          package com.example.touchgui;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+          import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+          import net.fabricmc.fabric.api.client.screen.v1.Screens;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.screens.PauseScreen;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.Identifier;
+          import org.lwjgl.glfw.GLFW;
+
+          public class TouchGui implements ClientModInitializer {
+              public static KeyMapping OPEN;
+
+              @Override
+              public void onInitializeClient() {
+                  Settings.load();
+
+                  KeyMapping.Category category = KeyMapping.Category.register(
+                          Identifier.fromNamespaceAndPath("touchgui", "main"));
+                  OPEN = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                          "key.touchgui.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, category));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      while (OPEN.consumeClick()) {
+                          if (!(mc.screen instanceof TouchGuiScreen)) mc.setScreen(new TouchGuiScreen());
+                      }
+                      Modules.tick(mc);
+                  });
+
+                  ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
+                      Modules.restore(mc);
+                      Settings.save();
+                  });
+
+                  HudElementRegistry.attachElementBefore(
+                          VanillaHudElements.CHAT,
+                          Identifier.fromNamespaceAndPath("touchgui", "hud"),
+                          Hud::render);
+
+                  // Botao no menu de pausa: abre o GUI sem precisar de teclado.
+                  ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
+                      if (screen instanceof PauseScreen) {
+                          Screens.getButtons(screen).add(
+                                  Button.builder(Component.literal("TouchGUI"), b -> mc.setScreen(new TouchGuiScreen()))
+                                          .bounds(6, 6, 80, 24).build());
+                      }
+                  });
+              }
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/java/com/example/touchgui'
+          cat > 'src/main/java/com/example/touchgui/TouchGuiScreen.java' <<'TOUCHGUI_EOF'
+          package com.example.touchgui;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.components.EditBox;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.network.chat.Style;
+
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.function.Supplier;
+
+          public class TouchGuiScreen extends Screen {
+              private static final int ROW = 24;
+
+              private static final class Entry {
+                  final String name;
+                  final Supplier<String> text;
+                  final Supplier<Integer> color;
+                  final Runnable click;
+                  Button btn;
+
+                  Entry(String name, Supplier<String> text, Supplier<Integer> color, Runnable click) {
+                      this.name = name;
+                      this.text = text;
+                      this.color = color;
+                      this.click = click;
+                  }
+              }
+
+              private static final class Panel {
+                  final String title;
+                  boolean collapsed = false;
+                  Button header;
+                  final List<Entry> entries = new ArrayList<>();
+
+                  Panel(String title) { this.title = title; }
+              }
+
+              private final List<Panel> panels = new ArrayList<>();
+              private EditBox search;
+
+              public TouchGuiScreen() {
+                  super(Component.literal("TouchGUI"));
+              }
+
+              private static Entry toggle(String name, Supplier<Boolean> on, Runnable click) {
+                  return new Entry(name,
+                          () -> name + (on.get() ? "  ON" : "  OFF"),
+                          () -> on.get() ? Settings.accent() : 0xFFAAAAAA,
+                          click);
+              }
+
+              @Override
+              protected void init() {
+                  panels.clear();
+
+                  Panel visuals = new Panel("Visuals");
+                  visuals.entries.add(toggle("Zoom", () -> Settings.zoom, () -> Settings.zoom = !Settings.zoom));
+                  visuals.entries.add(new Entry("Zoom nivel",
+                          () -> "Zoom nível: " + (Settings.zoomLevel + 1),
+                          () -> 0xFFDDDDDD,
+                          () -> Settings.zoomLevel = (Settings.zoomLevel + 1) % Settings.ZOOM_FOV.length));
+                  visuals.entries.add(toggle("Brilho maximo", () -> Settings.bright, () -> Settings.bright = !Settings.bright));
+
+                  Panel client = new Panel("Client");
+                  client.entries.add(toggle("FPS", () -> Settings.fps, () -> Settings.fps = !Settings.fps));
+                  client.entries.add(toggle("Coordenadas", () -> Settings.coords, () -> Settings.coords = !Settings.coords));
+                  client.entries.add(toggle("Teclas WASD", () -> Settings.keys, () -> Settings.keys = !Settings.keys));
+
+                  Panel misc = new Panel("Misc");
+                  misc.entries.add(toggle("Sprint automatico", () -> Settings.sprint, () -> Settings.sprint = !Settings.sprint));
+
+                  Panel themes = new Panel("Temas");
+                  for (int i = 0; i < Settings.THEME_NAMES.length; i++) {
+                      final int idx = i;
+                      themes.entries.add(new Entry("Tema " + Settings.THEME_NAMES[i],
+                              () -> (Settings.theme == idx ? "> " : "") + Settings.THEME_NAMES[idx],
+                              () -> idx < Settings.THEME_COLORS.length ? Settings.THEME_COLORS[idx] : Settings.accent(),
+                              () -> Settings.theme = idx));
+                  }
+
+                  panels.add(visuals);
+                  panels.add(client);
+                  panels.add(misc);
+                  panels.add(themes);
+
+                  search = new EditBox(this.font, this.width / 2 - 70, 14, 140, 20, Component.literal("Buscar"));
+                  search.setHint(Component.literal("Buscar módulos..."));
+                  search.setResponder(s -> layout());
+                  addRenderableWidget(search);
+
+                  for (Panel p : panels) {
+                      p.header = Button.builder(Component.literal(""), b -> {
+                          p.collapsed = !p.collapsed;
+                          layout();
+                      }).bounds(0, 0, 100, ROW).build();
+                      addRenderableWidget(p.header);
+
+                      for (Entry e : p.entries) {
+                          e.btn = Button.builder(Component.literal(""), b -> {
+                              e.click.run();
+                              Settings.save();
+                          }).bounds(0, 0, 100, ROW).build();
+                          addRenderableWidget(e.btn);
+                      }
+                  }
+
+                  addRenderableWidget(Button.builder(Component.literal("Fechar"), b -> onClose())
+                          .bounds(this.width / 2 - 45, this.height - 28, 90, 22).build());
+
+                  layout();
+                  refresh();
+              }
+
+              private void layout() {
+                  int n = panels.size();
+                  int pw = Math.max(70, Math.min(120, (this.width - 10) / n - 4));
+                  int total = n * (pw + 4) - 4;
+                  int x0 = (this.width - total) / 2;
+                  int top = 44;
+                  String q = search.getValue().toLowerCase(Locale.ROOT).trim();
+
+                  for (int i = 0; i < n; i++) {
+                      Panel p = panels.get(i);
+                      int x = x0 + i * (pw + 4);
+                      p.header.setX(x);
+                      p.header.setY(top);
+                      p.header.setWidth(pw);
+
+                      int y = top + ROW + 4;
+                      for (Entry e : p.entries) {
+                          boolean match = q.isEmpty() || e.name.toLowerCase(Locale.ROOT).contains(q);
+                          boolean show = !p.collapsed && match;
+                          e.btn.visible = show;
+                          e.btn.active = show;
+                          e.btn.setX(x);
+                          e.btn.setWidth(pw);
+                          e.btn.setY(y);
+                          if (show) y += ROW + 2;
+                      }
+                  }
+              }
+
+              private void refresh() {
+                  int acc = Settings.accent() & 0xFFFFFF;
+                  for (Panel p : panels) {
+                      p.header.setMessage(Component.literal((p.collapsed ? "+ " : "- ") + p.title)
+                              .withStyle(Style.EMPTY.withColor(acc)));
+                      for (Entry e : p.entries) {
+                          e.btn.setMessage(Component.literal(e.text.get())
+                                  .withStyle(Style.EMPTY.withColor(e.color.get() & 0xFFFFFF)));
+                      }
+                  }
+              }
+
+              @Override
+              public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+                  refresh();
+                  super.render(g, mouseX, mouseY, delta);
+                  int acc = Settings.accent();
+                  for (Panel p : panels) {
+                      int x = p.header.getX();
+                      int y = p.header.getY() + p.header.getHeight();
+                      g.fill(x, y, x + p.header.getWidth(), y + 2, acc);
+                  }
+                  g.drawCenteredString(this.font, "TouchGUI", this.width / 2, 3, acc);
+              }
+
+              @Override
+              public boolean isPauseScreen() {
+                  return false;
+              }
+
+              @Override
+              public void onClose() {
+                  Settings.save();
+                  super.onClose();
+              }
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/resources/assets/touchgui/lang'
+          cat > 'src/main/resources/assets/touchgui/lang/en_us.json' <<'TOUCHGUI_EOF'
+          {
+            "key.touchgui.open": "Abrir TouchGUI",
+            "key.category.touchgui.main": "TouchGUI"
+          }
+          TOUCHGUI_EOF
+          mkdir -p 'src/main/resources'
+          cat > 'src/main/resources/fabric.mod.json' <<'TOUCHGUI_EOF'
+          {
+            "schemaVersion": 1,
+            "id": "touchgui",
+            "version": "${version}",
+            "name": "TouchGUI",
+            "description": "Menu de modulos feito pra toque (Pojav/Zalith): HUD, zoom, brilho e temas.",
+            "authors": [],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": { "client": [ "com.example.touchgui.TouchGui" ] },
+            "depends": {
+              "fabricloader": ">=0.19.0",
+              "minecraft": "~1.21.11",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          TOUCHGUI_EOF
+      - name: Compilar
+        working-directory: proj
+        run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: touchgui
+          path: proj/build/libs/touchgui-*.jar
